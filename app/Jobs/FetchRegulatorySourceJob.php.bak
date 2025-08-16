@@ -1,0 +1,115 @@
+<?php
+
+namespace App\Jobs;
+
+use App\Models\RegulatorySource;
+use App\Models\RegulationUpdate;
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Foundation\Bus\Dispatchable;
+use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Http;
+use Symfony\Component\DomCrawler\Crawler;
+
+class FetchRegulatorySourceJob implements ShouldQueue
+{
+    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+
+    public function __construct(public int $sourceId) {}
+
+    public function handle(): void
+    {
+        $src = RegulatorySource::find($this->sourceId);
+        if (!$src || !$src->url) return;
+
+        $tags = $src->tags ?? [];
+        $sourceType = strtolower((string)($src->source_type ?? ''));
+        try {
+            $resp = Http::timeout(30)->get($src->url);
+            if (!$resp->ok()) return;
+            $body = $resp->body();
+
+            if ($sourceType === 'rss' || str_contains(strtolower($body),'<rss')) {
+                $this->parseRss($src, $body);
+            } else {
+                $this->parseHtml($src, $body, $tags);
+            }
+        } catch (\Throwable $e) {
+            Log::error('FetchRegulatorySourceJob error', ['source_id'=>$this->sourceId, 'e'=>$e->getMessage()]);
+        }
+    }
+
+    private function parseRss(RegulatorySource $src, string $xml): void
+    {
+        $rss = @simplexml_load_string($xml);
+        if (!$rss) return;
+        $items = $rss->channel->item ?? $rss->entry ?? [];
+        foreach ($items as $it) {
+            $title = (string)($it->title ?? '');
+            $link  = (string)($it->link ?? '');
+            if (!$link && isset($it->link['href'])) $link = (string)$it->link['href'];
+            $desc  = (string)($it->description ?? $it->summary ?? '');
+            $pub   = (string)($it->pubDate ?? $it->updated ?? '');
+            $publishedAt = $pub ? date('Y-m-d H:i:s', strtotime($pub)) : null;
+            $this->storeUpdate($src, $title, $desc, $link, $publishedAt);
+        }
+    }
+
+    private function parseHtml(RegulatorySource $src, string $html, array $tags): void
+    {
+        $crawler = new Crawler($html);
+        $itemSel = $tags['item_selector'] ?? 'article, li, .post';
+        $titleSel= $tags['title_selector'] ?? 'a, h2, h3';
+        $linkSel = $tags['link_selector'] ?? 'a';
+        $dateSel = $tags['date_selector'] ?? '';
+        $sumSel  = $tags['summary_selector'] ?? '';
+
+        $crawler->filter($itemSel)->each(function(Crawler $node) use ($src,$titleSel,$linkSel,$dateSel,$sumSel){
+            $titleNode = $node->filter($titleSel)->first();
+            $title = $titleNode->count()? trim($titleNode->text()) : null;
+
+            $linkNode = $node->filter($linkSel)->first();
+            $href = $linkNode->count()? $linkNode->attr('href') : null;
+            if ($href && str_starts_with($href, '/')) {
+                // construir URL absoluta simple
+                $base = parse_url($src->url);
+                $href = ($base['scheme']??'https').'://'.$base['host'].$href;
+            }
+            $summary = $sumSel && $node->filter($sumSel)->count()? trim($node->filter($sumSel)->first()->text()) : null;
+            $dateTxt = $dateSel && $node->filter($dateSel)->count()? trim($node->filter($dateSel)->first()->text()) : null;
+            $publishedAt = $dateTxt ? date('Y-m-d H:i:s', strtotime($dateTxt)) : null;
+
+            if ($title && $href) {
+                $this->storeUpdate($src, $title, $summary, $href, $publishedAt);
+            }
+        });
+    }
+
+    private function storeUpdate(RegulatorySource $src, ?string $title, ?string $summary, ?string $url, ?string $publishedAt): void
+    {
+        if (!$title || !$url) return;
+        $hash = hash('sha256', strtolower($title.'|'.$url));
+
+        // evitar duplicados por fuente+hash
+        $exists = RegulationUpdate::where('regulatory_source_id', $src->id)
+                    ->where('hash', $hash)
+                    ->exists();
+        if ($exists) return;
+
+        RegulationUpdate::create([
+            'regulatory_source_id' => $src->id,
+            'country_id' => $src->country_id,
+            'authority'  => $src->authority,
+            'title'      => $title,
+            'summary'    => $summary,
+            'url'        => $url,
+            'language'   => $src->language,
+            'published_at'=> $publishedAt,
+            'hash'       => $hash,
+            'status'     => 'new',
+            'topic_tags' => null,
+        ]);
+    }
+}

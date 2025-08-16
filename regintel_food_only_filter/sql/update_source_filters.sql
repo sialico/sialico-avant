@@ -1,0 +1,4 @@
+-- Ajusta filtros a la fuente FDA – Press Releases (Agency-wide) id=135
+UPDATE regulatory_sources
+SET tags = '{"include_keywords": ["food", "foods", "food safety", "FSMA", "FSVP", "outbreak", "recall", "allergen", "CFSAN", "HFP", "seafood", "meat", "poultry", "egg", "dairy", "milk", "cheese", "produce", "nutrition", "labeling", "additive", "food additive", "contamination", "Listeria", "Salmonella", "E. coli", "aflatoxin"], "exclude_keywords": ["opioid", "opioids", "opioide", "opioides", "drug", "drugs", "medicamento", "medicamentos", "medicine", "medication", "pharma", "pharmaceutical", "device", "devices", "medical device", "biologic", "biologics", "vaccine", "vaccines", "rx", "oncology", "dermatology", "cardio", "anesthetic", "anesthetics", "painkiller", "pain medication", "IV saline", "diabetes"], "allow_path_prefixes": ["/news-events/press-announcements/", "/food/", "/food-safety/"]}'
+WHERE id = 135;
